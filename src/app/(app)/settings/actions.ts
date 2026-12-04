@@ -1,6 +1,5 @@
 'use server'
 
-import { revalidatePath } from 'next/cache'
 import { Settings, WhatsAppTemplate } from '@/lib/types'
 import { readDB, writeDB } from '@/lib/db'
 
@@ -12,8 +11,7 @@ export async function getSettings(): Promise<Settings['data']> {
 export async function updateSettings(settingsData: Settings['data']) {
   const db = await readDB()
   db.settings = { ...db.settings, ...settingsData }
-  await writeDB(db)
-  revalidatePath('/settings')
+  await writeDB(db, ['settings'])
 }
 
 export async function getWhatsAppTemplates(): Promise<WhatsAppTemplate[]> {
@@ -30,8 +28,7 @@ export async function createWhatsAppTemplate(name: string, template: string) {
     template: template.trim(),
     created_at: new Date().toISOString(),
   })
-  await writeDB(db)
-  revalidatePath('/settings')
+  await writeDB(db, ['whatsapp_templates'])
 }
 
 export async function updateWhatsAppTemplate(id: string, name: string, template: string) {
@@ -43,14 +40,12 @@ export async function updateWhatsAppTemplate(id: string, name: string, template:
       name: name.trim(),
       template: template.trim(),
     }
-    await writeDB(db)
+    await writeDB(db, ['whatsapp_templates'])
   }
-  revalidatePath('/settings')
 }
 
 export async function deleteWhatsAppTemplate(id: string) {
   const db = await readDB()
   db.whatsapp_templates = db.whatsapp_templates.filter((t) => t.id !== id)
-  await writeDB(db)
-  revalidatePath('/settings')
+  await writeDB(db, ['whatsapp_templates'])
 }

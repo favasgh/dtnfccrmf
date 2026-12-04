@@ -183,7 +183,7 @@ export default function EditOrderPage({ params }: { params?: Promise<{ id: strin
       setSuccessMsg('Complete bill saved successfully!')
       setTimeout(() => {
         router.push(`/orders/${targetId}`)
-      }, 1000)
+      }, 250)
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to save bill')
     } finally {
@@ -469,22 +469,20 @@ export default function EditOrderPage({ params }: { params?: Promise<{ id: strin
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('bank')}
-                    className={`px-3 py-2 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${
-                      paymentMethod === 'bank' || paymentMethod === 'upi'
+                    className={`px-3 py-2 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${paymentMethod === 'bank' || paymentMethod === 'upi'
                         ? 'bg-lime/20 border-lime text-lime'
                         : 'bg-black border-border text-muted hover:border-border/80'
-                    }`}
+                      }`}
                   >
                     <span>🏛️</span> Bank / UPI
                   </button>
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('cash')}
-                    className={`px-3 py-2 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${
-                      paymentMethod === 'cash'
+                    className={`px-3 py-2 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${paymentMethod === 'cash'
                         ? 'bg-amber-400/20 border-amber-400 text-amber-400'
                         : 'bg-black border-border text-muted hover:border-border/80'
-                    }`}
+                      }`}
                   >
                     <span>💵</span> Cash in Hand
                   </button>

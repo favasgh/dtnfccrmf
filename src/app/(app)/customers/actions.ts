@@ -45,7 +45,7 @@ export async function getCustomers(search?: string, forceFresh = false): Promise
   }
 
   if (modified) {
-    await writeDB(db)
+    await writeDB(db, ['customers', 'activities'])
   }
 
   let list = [...db.customers]
@@ -132,8 +132,7 @@ export async function createCustomer(formData: {
   }
 
   db.customers.unshift(newCust)
-  await writeDB(db)
-  revalidatePath('/customers')
+  await writeDB(db, ['customers'])
   return newCust
 }
 
@@ -142,10 +141,8 @@ export async function updateCustomer(id: string, updates: Partial<Customer>) {
   const idx = db.customers.findIndex((c) => c.id === id)
   if (idx !== -1) {
     db.customers[idx] = { ...db.customers[idx], ...updates }
-    await writeDB(db)
+    await writeDB(db, ['customers'])
   }
-  revalidatePath('/customers')
-  revalidatePath(`/customers/${id}`)
 }
 
 export async function deleteCustomer(id: string) {
@@ -164,10 +161,7 @@ export async function deleteCustomer(id: string) {
   db.orders = db.orders.filter((o) => o.customer_id !== id)
   db.customers = db.customers.filter((c) => c.id !== id)
   db.activities = db.activities.filter((a) => a.customer_id !== id)
-  await writeDB(db)
-  revalidatePath('/customers')
-  revalidatePath('/leads')
-  revalidatePath('/orders')
+  await writeDB(db, ['customers', 'leads', 'orders', 'order_items', 'activities'])
   revalidatePath('/dashboard')
 }
 
@@ -182,6 +176,5 @@ export async function addCustomerActivity(customerId: string, type: Activity['ty
     text,
     created_at: new Date().toISOString(),
   })
-  await writeDB(db)
-  revalidatePath(`/customers/${customerId}`)
+  await writeDB(db, ['activities'])
 }

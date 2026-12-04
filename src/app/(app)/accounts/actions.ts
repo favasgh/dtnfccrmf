@@ -1,6 +1,5 @@
 'use server'
 
-import { revalidatePath } from 'next/cache'
 import { Transaction, TransactionType } from '@/lib/types'
 import { readDB, writeDB } from '@/lib/db'
 
@@ -75,9 +74,7 @@ export async function addTransaction(formData: {
   }
 
   db.transactions.unshift(newTx)
-  await writeDB(db)
-  revalidatePath('/accounts')
-  revalidatePath('/dashboard')
+  await writeDB(db, ['transactions'])
   return newTx
 }
 
@@ -108,19 +105,15 @@ export async function updateTransaction(
     description: formData.description !== undefined ? formData.description.trim() : current.description,
   }
 
-  await writeDB(db)
-  revalidatePath('/accounts')
-  revalidatePath('/dashboard')
+  await writeDB(db, ['transactions'])
 }
 
 export async function deleteTransaction(id: string) {
   const db = await readDB()
   if (db.transactions) {
     db.transactions = db.transactions.filter((t) => t.id !== id)
-    await writeDB(db)
+    await writeDB(db, ['transactions'])
   }
-  revalidatePath('/accounts')
-  revalidatePath('/dashboard')
 }
 
 export interface SalesSummaryItem {

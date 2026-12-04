@@ -1,6 +1,5 @@
 'use server'
 
-import { revalidatePath } from 'next/cache'
 import { Product, ProductCategory } from '@/lib/types'
 import { readDB, writeDB } from '@/lib/db'
 
@@ -31,8 +30,7 @@ export async function createProduct(formData: {
   }
 
   db.products.push(newProduct)
-  await writeDB(db)
-  revalidatePath('/products')
+  await writeDB(db, ['products'])
   return newProduct
 }
 
@@ -57,14 +55,12 @@ export async function updateProduct(
       ...(updates.category !== undefined ? { category: updates.category } : {}),
       ...(updates.active !== undefined ? { active: updates.active } : {}),
     }
-    await writeDB(db)
+    await writeDB(db, ['products'])
   }
-  revalidatePath('/products')
 }
 
 export async function deleteProduct(id: string) {
   const db = await readDB()
   db.products = db.products.filter((p) => p.id !== id)
-  await writeDB(db)
-  revalidatePath('/products')
+  await writeDB(db, ['products'])
 }

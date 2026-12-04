@@ -1,6 +1,5 @@
 'use server'
 
-import { revalidatePath } from 'next/cache'
 import { Note, NoteColor } from '@/lib/types'
 import { readDB, writeDB } from '@/lib/db'
 
@@ -63,7 +62,6 @@ export async function createNote(formData: {
 
   db.notes.unshift(newNote)
   await writeDB(db, ['notes'])
-  revalidatePath('/notes')
   return newNote
 }
 
@@ -101,7 +99,6 @@ export async function updateNote(
 
   db.notes[idx] = updated
   await writeDB(db, ['notes'])
-  revalidatePath('/notes')
   return updated
 }
 
@@ -119,7 +116,6 @@ export async function togglePinNote(id: string): Promise<Note> {
 
   db.notes[idx] = updated
   await writeDB(db, ['notes'])
-  revalidatePath('/notes')
   return updated
 }
 
@@ -129,5 +125,4 @@ export async function deleteNote(id: string): Promise<void> {
 
   db.notes = db.notes.filter((n) => n.id !== id)
   await writeDB(db, ['notes'])
-  revalidatePath('/notes')
 }

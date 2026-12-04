@@ -1,5 +1,6 @@
 import fs from 'fs/promises'
 import path from 'path'
+import { after } from 'next/server'
 import {
   Product,
   Lead,
@@ -141,9 +142,8 @@ async function syncCollection(db: Db, collectionName: string, items: any[]): Pro
   }
 
   const ids = items.map((it) => it.id)
-  await col.deleteMany({ id: { $nin: ids } })
-
-  const ops = items.map((it) => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ops: any[] = items.map((it) => {
     // Strip MongoDB internal _id to avoid "modifying immutable field _id" error
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { _id, ...cleanDoc } = it
@@ -155,9 +155,13 @@ async function syncCollection(db: Db, collectionName: string, items: any[]): Pro
       },
     }
   })
-  if (ops.length > 0) {
-    await col.bulkWrite(ops)
-  }
+  ops.push({
+    deleteMany: {
+      filter: { id: { $nin: ids } },
+    },
+  })
+  // Single bulkWrite round-trip instead of sequential deleteMany + bulkWrite
+  await col.bulkWrite(ops, { ordered: false })
 }
 
 async function writeMongoCollections(db: Db, data: DatabaseSchema): Promise<void> {
@@ -187,6 +191,8 @@ async function writeMongoCollections(db: Db, data: DatabaseSchema): Promise<void
 declare global {
   // eslint-disable-next-line no-var
   var _dtDbCache: { data: DatabaseSchema; timestamp: number } | undefined
+  // eslint-disable-next-line no-var
+  var _dtSnapshotExists: boolean | undefined
 }
 
 const CACHE_TTL_MS = 30000 // 30-second in-memory cache makes page navigation and reloads instant (0ms)
@@ -213,7 +219,8 @@ export async function readDB(forceFresh = false): Promise<DatabaseSchema> {
 
         // Fast-path: Single-query atomic snapshot (< 50ms vs 500ms+ for 10 collections)
         const snapshot = await db.collection('app_snapshot').findOne({ id: 'current' })
-        if (snapshot && Array.isArray(snapshot.orders) && snapshot.orders.length > 0) {
+        if (snapshot && Array.isArray(snapshot.products) && snapshot.products.length > 0) {
+          globalThis._dtSnapshotExists = true
           const result: DatabaseSchema = {
             products: (snapshot.products || []).map(stripMongoId),
             leads: (snapshot.leads || []).map(stripMongoId),
@@ -317,6 +324,7 @@ export async function readDB(forceFresh = false): Promise<DatabaseSchema> {
           { $set: { id: 'current', ...result } },
           { upsert: true }
         )
+        globalThis._dtSnapshotExists = true
 
         globalThis._dtDbCache = { data: result, timestamp: Date.now() }
         return result
@@ -338,56 +346,99 @@ export async function writeDB(dbData: DatabaseSchema, changedCollections?: (keyo
   // Update in-memory cache instantly so subsequent reads return fresh data immediately
   globalThis._dtDbCache = { data: dbData, timestamp: Date.now() }
 
-  // Always maintain local backup
-  await writeLocalFileDB(dbData)
+  // Run local backup in parallel with MongoDB writes so disk I/O doesn't add sequential latency
+  const localWritePromise = writeLocalFileDB(dbData)
 
   if (isMongoConfigured()) {
     const mongo = await connectToDatabase()
     if (mongo) {
       try {
-        // Fast-path: Save single snapshot in 40ms so all read operations are instant
-        await mongo.db.collection('app_snapshot').updateOne(
-          { id: 'current' },
-          { $set: { id: 'current', ...dbData } },
-          { upsert: true }
+        const hasPartial = Boolean(
+          changedCollections && changedCollections.length > 0 && globalThis._dtSnapshotExists
         )
 
-        if (changedCollections && changedCollections.length > 0) {
-          const tasks: Promise<unknown>[] = []
-          if (changedCollections.includes('products')) tasks.push(syncCollection(mongo.db, 'products', dbData.products))
-          if (changedCollections.includes('leads')) tasks.push(syncCollection(mongo.db, 'leads', dbData.leads))
-          if (changedCollections.includes('customers')) tasks.push(syncCollection(mongo.db, 'customers', dbData.customers))
-          if (changedCollections.includes('orders')) tasks.push(syncCollection(mongo.db, 'orders', dbData.orders))
-          if (changedCollections.includes('order_items')) tasks.push(syncCollection(mongo.db, 'order_items', dbData.order_items))
-          if (changedCollections.includes('activities')) tasks.push(syncCollection(mongo.db, 'activities', dbData.activities))
-          if (changedCollections.includes('whatsapp_templates')) tasks.push(syncCollection(mongo.db, 'whatsapp_templates', dbData.whatsapp_templates))
-          if (changedCollections.includes('transactions')) tasks.push(syncCollection(mongo.db, 'transactions', dbData.transactions))
-          if (changedCollections.includes('notes')) tasks.push(syncCollection(mongo.db, 'notes', dbData.notes || []))
-          if (changedCollections.includes('settings')) {
-            tasks.push(
-              mongo.db.collection('settings').updateOne(
-                { id: 'global' },
-                { $set: { id: 'global', ...dbData.settings } },
-                { upsert: true }
-              )
-            )
+        // Only send modified fields to app_snapshot when snapshot already exists
+        let snapshotUpdatePayload: Record<string, unknown>
+        if (hasPartial && changedCollections) {
+          snapshotUpdatePayload = {}
+          for (const key of changedCollections) {
+            snapshotUpdatePayload[key] = dbData[key]
           }
-          if (changedCollections.includes('order_counter')) {
-            tasks.push(
-              mongo.db.collection('counters').updateOne(
-                { id: 'order_counter' },
-                { $set: { id: 'order_counter', count: dbData.order_counter || 0 } },
-                { upsert: true }
-              )
-            )
-          }
-          await Promise.all(tasks)
         } else {
-          await writeMongoCollections(mongo.db, dbData)
+          snapshotUpdatePayload = { id: 'current', ...dbData }
         }
+
+        const snapshotTask = mongo.db
+          .collection('app_snapshot')
+          .updateOne({ id: 'current' }, { $set: snapshotUpdatePayload }, { upsert: true })
+          .then(async (res) => {
+            if (hasPartial && res.matchedCount === 0) {
+              // Snapshot was missing remotely; ensure full snapshot is stored
+              await mongo.db.collection('app_snapshot').updateOne(
+                { id: 'current' },
+                { $set: { id: 'current', ...dbData } },
+                { upsert: true }
+              )
+            }
+            globalThis._dtSnapshotExists = true
+          })
+
+        // Fast-path: await durable app_snapshot commit (~45ms) + local JSON backup in parallel
+        await Promise.all([localWritePromise, snapshotTask])
+
+        // Mirror changes to individual backup collections after sending the response via Next.js after()
+        const syncSecondary = async () => {
+          try {
+            if (changedCollections && changedCollections.length > 0) {
+              const tasks: Promise<unknown>[] = []
+              if (changedCollections.includes('products')) tasks.push(syncCollection(mongo.db, 'products', dbData.products))
+              if (changedCollections.includes('leads')) tasks.push(syncCollection(mongo.db, 'leads', dbData.leads))
+              if (changedCollections.includes('customers')) tasks.push(syncCollection(mongo.db, 'customers', dbData.customers))
+              if (changedCollections.includes('orders')) tasks.push(syncCollection(mongo.db, 'orders', dbData.orders))
+              if (changedCollections.includes('order_items')) tasks.push(syncCollection(mongo.db, 'order_items', dbData.order_items))
+              if (changedCollections.includes('activities')) tasks.push(syncCollection(mongo.db, 'activities', dbData.activities))
+              if (changedCollections.includes('whatsapp_templates')) tasks.push(syncCollection(mongo.db, 'whatsapp_templates', dbData.whatsapp_templates))
+              if (changedCollections.includes('transactions')) tasks.push(syncCollection(mongo.db, 'transactions', dbData.transactions))
+              if (changedCollections.includes('notes')) tasks.push(syncCollection(mongo.db, 'notes', dbData.notes || []))
+              if (changedCollections.includes('settings')) {
+                tasks.push(
+                  mongo.db.collection('settings').updateOne(
+                    { id: 'global' },
+                    { $set: { id: 'global', ...dbData.settings } },
+                    { upsert: true }
+                  )
+                )
+              }
+              if (changedCollections.includes('order_counter')) {
+                tasks.push(
+                  mongo.db.collection('counters').updateOne(
+                    { id: 'order_counter' },
+                    { $set: { id: 'order_counter', count: dbData.order_counter || 0 } },
+                    { upsert: true }
+                  )
+                )
+              }
+              await Promise.all(tasks)
+            } else {
+              await writeMongoCollections(mongo.db, dbData)
+            }
+          } catch (bgErr) {
+            console.error('Error syncing secondary MongoDB collections:', bgErr)
+          }
+        }
+
+        try {
+          after(syncSecondary)
+        } catch {
+          // Outside Next.js request context (e.g. CLI/test script)
+          void syncSecondary()
+        }
+        return
       } catch (err) {
         console.error('Error writing to MongoDB:', err)
       }
     }
   }
+
+  await localWritePromise
 }

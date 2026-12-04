@@ -143,9 +143,9 @@ export default function NotesPage() {
 
   const hasEditChanges = editingNote
     ? editTitle.trim() !== editingNote.title ||
-      editContent !== editingNote.content ||
-      editPinned !== editingNote.pinned ||
-      editColor !== (editingNote.color || 'default')
+    editContent !== editingNote.content ||
+    editPinned !== editingNote.pinned ||
+    editColor !== (editingNote.color || 'default')
     : false
 
   const handleSaveEdit = useCallback(async () => {
@@ -196,22 +196,31 @@ export default function NotesPage() {
 
   async function handleTogglePin(e: React.MouseEvent, note: Note) {
     e.stopPropagation()
+    const nextPinned = !note.pinned
+    const optimistic = { ...note, pinned: nextPinned }
+    setNotes((prev) =>
+      prev
+        .map((n) => (n.id === note.id ? optimistic : n))
+        .sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+          return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+        })
+    )
+    if (editingNote?.id === note.id) {
+      setEditingNote(optimistic)
+      setEditPinned(nextPinned)
+    }
+    showToast(nextPinned ? 'Note pinned' : 'Note unpinned')
+
     try {
-      const updated = await togglePinNote(note.id)
-      setNotes((prev) =>
-        prev
-          .map((n) => (n.id === updated.id ? updated : n))
-          .sort((a, b) => {
-            if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
-            return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
-          })
-      )
-      if (editingNote?.id === updated.id) {
-        setEditingNote(updated)
-        setEditPinned(updated.pinned)
-      }
-      showToast(updated.pinned ? 'Note pinned' : 'Note unpinned')
+      await togglePinNote(note.id)
     } catch (err: unknown) {
+      // Revert on failure
+      setNotes((prev) => prev.map((n) => (n.id === note.id ? note : n)))
+      if (editingNote?.id === note.id) {
+        setEditingNote(note)
+        setEditPinned(note.pinned)
+      }
       alert(err instanceof Error ? err.message : 'Failed to update pin')
     }
   }
@@ -219,14 +228,17 @@ export default function NotesPage() {
   async function handleDelete(id: string, e?: React.MouseEvent) {
     if (e) e.stopPropagation()
     if (!confirm('Delete this note permanently?')) return
+    const prevNotes = notes
+    setNotes((prev) => prev.filter((n) => n.id !== id))
+    if (editingNote?.id === id) {
+      setEditingNote(null)
+    }
+    showToast('Note deleted')
+
     try {
       await deleteNote(id)
-      setNotes((prev) => prev.filter((n) => n.id !== id))
-      if (editingNote?.id === id) {
-        setEditingNote(null)
-      }
-      showToast('Note deleted')
     } catch (err: unknown) {
+      setNotes(prevNotes)
       alert(err instanceof Error ? err.message : 'Failed to delete note')
     }
   }

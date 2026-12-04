@@ -161,10 +161,8 @@ export async function createOrder(
     created_at: new Date().toISOString(),
   })
 
-  await writeDB(db)
-  revalidatePath('/orders')
+  await writeDB(db, ['orders', 'order_items', 'activities', 'order_counter'])
   revalidatePath('/dashboard')
-  revalidatePath('/accounts')
   return newOrder.id
 }
 
@@ -194,13 +192,9 @@ export async function updateOrder(id: string, updates: Partial<Order>) {
   }
 
   db.orders[idx] = { ...current, ...updates }
-  await writeDB(db)
+  await writeDB(db, ['orders'])
 
-  revalidatePath('/orders')
-  revalidatePath(`/orders/${id}`)
-  revalidatePath(`/orders/${id}/invoice`)
   revalidatePath('/dashboard')
-  revalidatePath('/accounts')
 }
 
 export async function updateCompleteOrder(
@@ -303,14 +297,9 @@ export async function updateCompleteOrder(
     created_at: new Date().toISOString(),
   })
 
-  await writeDB(db)
+  await writeDB(db, ['orders', 'order_items', 'activities'])
 
-  revalidatePath('/orders')
-  revalidatePath(`/orders/${targetId}`)
-  revalidatePath(`/orders/${targetId}/invoice`)
   revalidatePath('/dashboard')
-  revalidatePath('/accounts')
-  revalidatePath('/customers')
 
   return targetId
 }
@@ -330,19 +319,15 @@ export async function addOrderItem(
     unit_price: item.unit_price,
     created_at: new Date().toISOString(),
   })
-  await writeDB(db)
-  revalidatePath(`/orders/${orderId}`)
-  revalidatePath('/orders')
+  await writeDB(db, ['order_items'])
 }
 
 export async function deleteOrder(id: string) {
   const db = await readDB()
   db.orders = db.orders.filter((o) => o.id !== id)
   db.order_items = db.order_items.filter((it) => it.order_id !== id)
-  await writeDB(db)
-  revalidatePath('/orders')
+  await writeDB(db, ['orders', 'order_items'])
   revalidatePath('/dashboard')
-  revalidatePath('/accounts')
 }
 
 export async function updateOrderItem(
@@ -363,18 +348,13 @@ export async function updateOrderItem(
     ...db.order_items[idx],
     ...updates,
   }
-  await writeDB(db)
-  revalidatePath(`/orders/${orderId}`)
-  revalidatePath('/orders')
-  revalidatePath('/dashboard')
+  await writeDB(db, ['order_items'])
 }
 
 export async function removeOrderItem(orderId: string, itemId: string) {
   const db = await readDB()
   db.order_items = db.order_items.filter((it) => it.id !== itemId)
-  await writeDB(db)
-  revalidatePath(`/orders/${orderId}`)
-  revalidatePath('/orders')
+  await writeDB(db, ['order_items'])
 }
 
 export async function getLeadDetailsForOrder(leadId: string) {
@@ -402,7 +382,8 @@ export async function getLeadDetailsForOrder(leadId: string) {
     }
     db.customers.unshift(cust)
     lead.stage = 'Won'
-    await writeDB(db)
+    await writeDB(db, ['customers', 'leads'])
+    revalidatePath('/dashboard')
   }
 
   return {

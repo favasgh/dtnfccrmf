@@ -108,9 +108,8 @@ export async function createLead(formData: {
     })
   }
 
-  await writeDB(db)
-  revalidatePath('/leads')
-  revalidatePath('/customers')
+  await writeDB(db, newLead.stage === 'Won' ? ['leads', 'activities', 'customers'] : ['leads', 'activities'])
+  revalidatePath('/dashboard')
   return newLead
 }
 
@@ -154,11 +153,9 @@ export async function updateLead(id: string, updates: Partial<Lead>) {
       }
     }
 
-    await writeDB(db)
+    await writeDB(db, updates.stage === 'Won' ? ['leads', 'customers', 'activities'] : ['leads'])
   }
-  revalidatePath('/leads')
-  revalidatePath(`/leads/${id}`)
-  revalidatePath('/customers')
+  revalidatePath('/dashboard')
 }
 
 export async function deleteLead(id: string) {
@@ -169,9 +166,8 @@ export async function deleteLead(id: string) {
   db.customers.forEach((c) => {
     if (c.lead_id === id) c.lead_id = null
   })
-  await writeDB(db)
-  revalidatePath('/leads')
-  revalidatePath('/customers')
+  await writeDB(db, ['leads', 'activities', 'customers'])
+  revalidatePath('/dashboard')
 }
 
 export async function convertToCustomer(leadId: string): Promise<string> {
@@ -186,7 +182,8 @@ export async function convertToCustomer(leadId: string): Promise<string> {
   if (existing) {
     if (lead.stage !== 'Won') {
       lead.stage = 'Won'
-      await writeDB(db)
+      await writeDB(db, ['leads'])
+      revalidatePath('/dashboard')
     }
     return existing.id
   }
@@ -217,9 +214,8 @@ export async function convertToCustomer(leadId: string): Promise<string> {
     created_at: new Date().toISOString(),
   })
 
-  await writeDB(db)
-  revalidatePath('/leads')
-  revalidatePath('/customers')
+  await writeDB(db, ['leads', 'customers', 'activities'])
+  revalidatePath('/dashboard')
   return newCust.id
 }
 
@@ -271,10 +267,8 @@ export async function convertLeadToOrder(leadId: string): Promise<{ customerId: 
     cust.lead_id = lead.id
   }
 
-  await writeDB(db)
-  revalidatePath('/leads')
-  revalidatePath('/customers')
-  revalidatePath('/orders')
+  await writeDB(db, ['leads', 'customers', 'activities'])
+  revalidatePath('/dashboard')
 
   return { customerId: cust.id, lead }
 }
@@ -297,8 +291,7 @@ export async function addLeadActivity(leadId: string, type: Activity['type'], te
     text,
     created_at: new Date().toISOString(),
   })
-  await writeDB(db)
-  revalidatePath(`/leads/${leadId}`)
+  await writeDB(db, ['activities'])
 }
 
 function parseCsvLine(line: string): string[] {
@@ -360,7 +353,7 @@ export async function importLeadsFromCsv(csvText: string): Promise<{ imported: n
     count++
   }
 
-  await writeDB(db)
-  revalidatePath('/leads')
+  await writeDB(db, ['leads'])
+  revalidatePath('/dashboard')
   return { imported: count, errors }
 }
