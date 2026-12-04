@@ -202,6 +202,14 @@ export interface Transaction {
 
 export type NoteColor = 'default' | 'lime' | 'blue' | 'amber' | 'purple'
 
+export interface NoteAttachment {
+  id: string
+  name: string
+  mime_type: string
+  size: number
+  uploaded_at: string
+}
+
 export interface Note {
   id: string
   user_id: string
@@ -209,6 +217,7 @@ export interface Note {
   content: string
   pinned: boolean
   color?: NoteColor
+  attachments?: NoteAttachment[]
   created_at: string
   updated_at: string
 }

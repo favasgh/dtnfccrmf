@@ -1,8 +1,8 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import Header from '@/components/layout/Header'
-import { Note, NoteColor } from '@/lib/types'
+import { Note, NoteAttachment, NoteColor } from '@/lib/types'
 import { relativeDate, formatDate, cn } from '@/lib/utils'
 import { getNotes, createNote, updateNote, togglePinNote, deleteNote } from './actions'
 
@@ -35,6 +35,77 @@ const COLOR_STYLES: Record<NoteColor, { card: string; dot: string; label: string
 }
 
 const COLOR_KEYS: NoteColor[] = ['default', 'lime', 'blue', 'amber', 'purple']
+const MAX_FILE_BYTES = 4 * 1024 * 1024
+
+function formatFileSize(bytes: number): string {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function getFileIcon(mimeType: string, name: string): string {
+  const lower = (mimeType + ' ' + name).toLowerCase()
+  if (lower.includes('pdf')) return '📕'
+  if (lower.includes('image') || /\.(png|jpe?g|webp|gif|svg)$/.test(lower)) return '🖼'
+  if (lower.includes('sheet') || lower.includes('excel') || /\.(xlsx?|csv)$/.test(lower)) return '📊'
+  if (lower.includes('word') || /\.(docx?|rtf)$/.test(lower)) return '📘'
+  return '📄'
+}
+
+function isPreviewable(mimeType: string): boolean {
+  const m = (mimeType || '').toLowerCase()
+  return (
+    m === 'application/pdf' ||
+    m === 'text/plain' ||
+    m === 'image/png' ||
+    m === 'image/jpeg' ||
+    m === 'image/jpg' ||
+    m === 'image/webp' ||
+    m === 'image/gif'
+  )
+}
+
+async function uploadDocumentFile(file: File): Promise<NoteAttachment> {
+  if (file.size === 0) {
+    throw new Error(`"${file.name}" is empty`)
+  }
+  if (file.size > MAX_FILE_BYTES) {
+    throw new Error(`"${file.name}" is too large (max 4 MB per document)`)
+  }
+  const formData = new FormData()
+  formData.append('file', file)
+  const res = await fetch('/api/notes/files', {
+    method: 'POST',
+    body: formData,
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || !data.attachment) {
+    throw new Error(data.error || `Failed to upload "${file.name}"`)
+  }
+  return data.attachment as NoteAttachment
+}
+
+function deleteOrphanedFile(fileId: string) {
+  fetch(`/api/notes/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' }).catch(() => { })
+}
+
+function downloadNoteAsText(note: { title: string; content: string }) {
+  const body = note.title && note.title !== 'Untitled Note'
+    ? `${note.title}\n${'='.repeat(Math.min(40, note.title.length))}\n\n${note.content}`
+    : note.content
+  const blob = new Blob([body], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  const safeTitle = (note.title || 'note')
+    .replace(/[^a-zA-Z0-9._ -]/g, '_')
+    .trim() || 'note'
+  a.href = url
+  a.download = `${safeTitle}.txt`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
 
 export default function NotesPage() {
   const [notes, setNotes] = useState<Note[]>([])
@@ -54,7 +125,10 @@ export default function NotesPage() {
   const [newContent, setNewContent] = useState('')
   const [newPinned, setNewPinned] = useState(false)
   const [newColor, setNewColor] = useState<NoteColor>('default')
+  const [newAttachments, setNewAttachments] = useState<NoteAttachment[]>([])
+  const [uploadingNew, setUploadingNew] = useState(false)
   const [savingNew, setSavingNew] = useState(false)
+  const newFileInputRef = useRef<HTMLInputElement | null>(null)
 
   // Edit modal state
   const [editingNote, setEditingNote] = useState<Note | null>(null)
@@ -62,8 +136,11 @@ export default function NotesPage() {
   const [editContent, setEditContent] = useState('')
   const [editPinned, setEditPinned] = useState(false)
   const [editColor, setEditColor] = useState<NoteColor>('default')
+  const [editAttachments, setEditAttachments] = useState<NoteAttachment[]>([])
+  const [uploadingEdit, setUploadingEdit] = useState(false)
   const [savingEdit, setSavingEdit] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const editFileInputRef = useRef<HTMLInputElement | null>(null)
 
   function showToast(msg: string) {
     setToast(msg)
@@ -105,10 +182,47 @@ export default function NotesPage() {
     }
   }, [loadNotes])
 
+  async function handleNewFilesSelected(files: FileList | null) {
+    if (!files || files.length === 0) return
+    setComposerOpen(true)
+    setUploadingNew(true)
+    try {
+      const uploaded: NoteAttachment[] = []
+      for (const file of Array.from(files)) {
+        const att = await uploadDocumentFile(file)
+        uploaded.push(att)
+      }
+      setNewAttachments((prev) => [...prev, ...uploaded])
+      showToast(`${uploaded.length} document${uploaded.length > 1 ? 's' : ''} attached — click Save Note`)
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Failed to upload document')
+    } finally {
+      setUploadingNew(false)
+      if (newFileInputRef.current) newFileInputRef.current.value = ''
+    }
+  }
+
+  function handleRemoveNewAttachment(fileId: string) {
+    setNewAttachments((prev) => prev.filter((a) => a.id !== fileId))
+    deleteOrphanedFile(fileId)
+  }
+
+  function handleCancelNewComposer() {
+    for (const att of newAttachments) {
+      deleteOrphanedFile(att.id)
+    }
+    setComposerOpen(false)
+    setNewTitle('')
+    setNewContent('')
+    setNewPinned(false)
+    setNewColor('default')
+    setNewAttachments([])
+  }
+
   async function handleCreateNote(e?: React.FormEvent) {
     if (e) e.preventDefault()
-    if (!newTitle.trim() && !newContent.trim()) {
-      alert('Please write a title or some note text to save.')
+    if (!newTitle.trim() && !newContent.trim() && newAttachments.length === 0) {
+      alert('Please write a note or attach a document to save.')
       return
     }
     setSavingNew(true)
@@ -118,12 +232,14 @@ export default function NotesPage() {
         content: newContent,
         pinned: newPinned,
         color: newColor,
+        attachments: newAttachments,
       })
       setNotes((prev) => [created, ...prev].sort((a, b) => (a.pinned === b.pinned ? 0 : a.pinned ? -1 : 1)))
       setNewTitle('')
       setNewContent('')
       setNewPinned(false)
       setNewColor('default')
+      setNewAttachments([])
       setComposerOpen(false)
       showToast('Note saved!')
     } catch (err: unknown) {
@@ -139,18 +255,66 @@ export default function NotesPage() {
     setEditContent(note.content)
     setEditPinned(note.pinned)
     setEditColor(note.color || 'default')
+    setEditAttachments(note.attachments || [])
   }
+
+  function closeEditModal() {
+    if (editingNote) {
+      // Clean up any newly uploaded files that were never saved
+      const savedIds = new Set((editingNote.attachments || []).map((a) => a.id))
+      for (const att of editAttachments) {
+        if (!savedIds.has(att.id)) {
+          deleteOrphanedFile(att.id)
+        }
+      }
+    }
+    setEditingNote(null)
+  }
+
+  async function handleEditFilesSelected(files: FileList | null) {
+    if (!files || files.length === 0) return
+    setUploadingEdit(true)
+    try {
+      const uploaded: NoteAttachment[] = []
+      for (const file of Array.from(files)) {
+        const att = await uploadDocumentFile(file)
+        uploaded.push(att)
+      }
+      setEditAttachments((prev) => [...prev, ...uploaded])
+      showToast(`${uploaded.length} document${uploaded.length > 1 ? 's' : ''} ready — click Save Changes`)
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Failed to upload document')
+    } finally {
+      setUploadingEdit(false)
+      if (editFileInputRef.current) editFileInputRef.current.value = ''
+    }
+  }
+
+  function handleRemoveEditAttachment(fileId: string) {
+    const savedIds = new Set((editingNote?.attachments || []).map((a) => a.id))
+    setEditAttachments((prev) => prev.filter((a) => a.id !== fileId))
+    // If it wasn't saved yet, delete immediately; saved ones are cleaned up on Save Changes
+    if (!savedIds.has(fileId)) {
+      deleteOrphanedFile(fileId)
+    }
+  }
+
+  const attachmentsChanged = editingNote
+    ? JSON.stringify((editingNote.attachments || []).map((a) => a.id)) !==
+    JSON.stringify(editAttachments.map((a) => a.id))
+    : false
 
   const hasEditChanges = editingNote
     ? editTitle.trim() !== editingNote.title ||
     editContent !== editingNote.content ||
     editPinned !== editingNote.pinned ||
-    editColor !== (editingNote.color || 'default')
+    editColor !== (editingNote.color || 'default') ||
+    attachmentsChanged
     : false
 
   const handleSaveEdit = useCallback(async () => {
     if (!editingNote) return
-    if (!editTitle.trim() && !editContent.trim()) {
+    if (!editTitle.trim() && !editContent.trim() && editAttachments.length === 0) {
       alert('Note cannot be empty.')
       return
     }
@@ -161,6 +325,7 @@ export default function NotesPage() {
         content: editContent,
         pinned: editPinned,
         color: editColor,
+        attachments: editAttachments,
       })
       setNotes((prev) =>
         prev
@@ -173,13 +338,14 @@ export default function NotesPage() {
       setEditingNote(updated)
       setEditTitle(updated.title)
       setEditContent(updated.content)
+      setEditAttachments(updated.attachments || [])
       showToast('Changes saved!')
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Failed to save changes')
     } finally {
       setSavingEdit(false)
     }
-  }, [editingNote, editTitle, editContent, editPinned, editColor])
+  }, [editingNote, editTitle, editContent, editPinned, editColor, editAttachments])
 
   // Ctrl+S / Cmd+S shortcut in edit modal
   useEffect(() => {
@@ -215,7 +381,6 @@ export default function NotesPage() {
     try {
       await togglePinNote(note.id)
     } catch (err: unknown) {
-      // Revert on failure
       setNotes((prev) => prev.map((n) => (n.id === note.id ? note : n)))
       if (editingNote?.id === note.id) {
         setEditingNote(note)
@@ -227,7 +392,7 @@ export default function NotesPage() {
 
   async function handleDelete(id: string, e?: React.MouseEvent) {
     if (e) e.stopPropagation()
-    if (!confirm('Delete this note permanently?')) return
+    if (!confirm('Delete this note and its attached documents permanently?')) return
     const prevNotes = notes
     setNotes((prev) => prev.filter((n) => n.id !== id))
     if (editingNote?.id === id) {
@@ -262,7 +427,11 @@ export default function NotesPage() {
     if (filterMode === 'pinned' && !n.pinned) return false
     if (search.trim()) {
       const q = search.trim().toLowerCase()
-      return n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q)
+      return (
+        n.title.toLowerCase().includes(q) ||
+        n.content.toLowerCase().includes(q) ||
+        (n.attachments || []).some((a) => a.name.toLowerCase().includes(q))
+      )
     }
     return true
   })
@@ -276,6 +445,23 @@ export default function NotesPage() {
       <Header title="Notes" />
 
       <div className="p-4 md:p-6 max-w-5xl mx-auto space-y-5">
+        {/* Hidden shared file input for quick composer */}
+        <input
+          ref={newFileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => handleNewFilesSelected(e.target.files)}
+        />
+        {/* Hidden file input for edit modal */}
+        <input
+          ref={editFileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={(e) => handleEditFilesSelected(e.target.files)}
+        />
+
         {/* Success toast */}
         {toast && (
           <div className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 px-4 py-2.5 rounded-xl bg-lime text-black font-semibold text-xs shadow-lg flex items-center gap-2">
@@ -292,10 +478,19 @@ export default function NotesPage() {
               onClick={() => setComposerOpen(true)}
               className="flex-1 text-left px-4 py-3.5 rounded-xl bg-card border border-border hover:border-lime/50 text-muted hover:text-foreground transition-colors flex items-center justify-between gap-3"
             >
-              <span className="text-sm">Write a quick note, reminder, or checklist...</span>
+              <span className="text-sm">Write a quick note or save documents...</span>
               <span className="shrink-0 text-xs bg-lime text-black font-semibold px-3 py-1.5 rounded-lg">
                 + New Note
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => newFileInputRef.current?.click()}
+              disabled={uploadingNew}
+              className="px-4 py-3.5 rounded-xl bg-card border border-border hover:border-lime/50 text-sm font-medium text-foreground transition-colors flex items-center justify-center gap-2 shrink-0"
+            >
+              <span>📎</span>
+              <span>{uploadingNew ? 'Uploading...' : 'Save Document'}</span>
             </button>
           </div>
         ) : (
@@ -344,42 +539,80 @@ export default function NotesPage() {
               className="w-full bg-background/40 border border-border/60 rounded-lg p-3 text-sm text-foreground placeholder:text-muted focus:outline-none focus:border-lime resize-y"
             />
 
+            {/* Attached documents preview in composer */}
+            {newAttachments.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-medium text-muted">
+                  Attached Documents ({newAttachments.length})
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {newAttachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-background/70 border border-border text-xs"
+                    >
+                      <span>{getFileIcon(att.mime_type, att.name)}</span>
+                      <span className="max-w-[180px] truncate font-medium text-foreground">
+                        {att.name}
+                      </span>
+                      <span className="text-[10px] text-muted">{formatFileSize(att.size)}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveNewAttachment(att.id)}
+                        title="Remove document"
+                        className="text-muted hover:text-red-400 px-1 font-bold"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              {/* Color selector */}
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-muted">Tag:</span>
-                {COLOR_KEYS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    title={COLOR_STYLES[c].label}
-                    onClick={() => setNewColor(c)}
-                    className={cn(
-                      'w-5 h-5 rounded-full border-2 transition-transform',
-                      COLOR_STYLES[c].dot,
-                      newColor === c ? 'scale-125 ring-2 ring-white/50' : 'opacity-70 hover:opacity-100'
-                    )}
-                  />
-                ))}
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Attach Document Button */}
+                <button
+                  type="button"
+                  onClick={() => newFileInputRef.current?.click()}
+                  disabled={uploadingNew}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-background/60 border border-border hover:border-lime/50 text-foreground transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <span>📎</span>
+                  <span>{uploadingNew ? 'Uploading...' : 'Attach Document'}</span>
+                </button>
+
+                {/* Color selector */}
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-muted">Tag:</span>
+                  {COLOR_KEYS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      title={COLOR_STYLES[c].label}
+                      onClick={() => setNewColor(c)}
+                      className={cn(
+                        'w-5 h-5 rounded-full border-2 transition-transform',
+                        COLOR_STYLES[c].dot,
+                        newColor === c ? 'scale-125 ring-2 ring-white/50' : 'opacity-70 hover:opacity-100'
+                      )}
+                    />
+                  ))}
+                </div>
               </div>
 
               <div className="flex items-center gap-2 ml-auto">
                 <button
                   type="button"
-                  onClick={() => {
-                    setComposerOpen(false)
-                    setNewTitle('')
-                    setNewContent('')
-                    setNewPinned(false)
-                    setNewColor('default')
-                  }}
+                  onClick={handleCancelNewComposer}
                   className="px-3 py-1.5 rounded-lg text-xs font-medium text-muted hover:text-foreground border border-border hover:bg-card-hover transition-colors"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={savingNew}
+                  disabled={savingNew || uploadingNew}
                   className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-lime text-black hover:bg-lime-dark transition-colors disabled:opacity-50"
                 >
                   {savingNew ? 'Saving...' : 'Save Note'}
@@ -396,7 +629,7 @@ export default function NotesPage() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search notes..."
+              placeholder="Search notes or document names..."
               className="w-full sm:max-w-xs px-3.5 py-2 rounded-lg bg-card border border-border text-sm text-foreground placeholder:text-muted focus:outline-none focus:border-lime"
             />
             {search && (
@@ -457,7 +690,7 @@ export default function NotesPage() {
             </p>
             <p className="text-xs text-muted">
               {notes.length === 0
-                ? 'Write a note above and click "Save Note" to keep it safe across all your devices.'
+                ? 'Write a note or attach documents above and click "Save Note" to keep them safe.'
                 : 'Try clearing your search or switching back to All notes.'}
             </p>
           </div>
@@ -516,12 +749,12 @@ export default function NotesPage() {
       {editingNote && (
         <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setEditingNote(null)}
+          onClick={closeEditModal}
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className={cn(
-              'w-full max-w-2xl rounded-2xl border p-4 sm:p-6 space-y-4 shadow-2xl max-h-[90vh] flex flex-col',
+              'w-full max-w-2xl rounded-2xl border p-4 sm:p-6 space-y-4 shadow-2xl max-h-[90vh] flex flex-col overflow-y-auto',
               COLOR_STYLES[editColor].card,
               'bg-neutral-950'
             )}
@@ -566,9 +799,78 @@ export default function NotesPage() {
               value={editContent}
               onChange={(e) => setEditContent(e.target.value)}
               placeholder="Write your note..."
-              rows={10}
-              className="w-full flex-1 min-h-[220px] bg-background/50 border border-border rounded-xl p-3.5 text-sm text-foreground placeholder:text-muted focus:outline-none focus:border-lime resize-y leading-relaxed"
+              rows={8}
+              className="w-full min-h-[180px] bg-background/50 border border-border rounded-xl p-3.5 text-sm text-foreground placeholder:text-muted focus:outline-none focus:border-lime resize-y leading-relaxed"
             />
+
+            {/* Documents section inside Edit Modal */}
+            <div className="space-y-2 rounded-xl border border-border/70 bg-background/40 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                  <span>📎 Saved Documents</span>
+                  <span className="text-muted font-normal">({editAttachments.length})</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => editFileInputRef.current?.click()}
+                  disabled={uploadingEdit}
+                  className="px-2.5 py-1 rounded-lg text-xs font-medium bg-card border border-border hover:border-lime/50 text-foreground transition-colors disabled:opacity-50"
+                >
+                  {uploadingEdit ? 'Uploading...' : '+ Add Document'}
+                </button>
+              </div>
+
+              {editAttachments.length === 0 ? (
+                <p className="text-[11px] text-muted">
+                  No documents attached yet. Add PDFs, images, receipts, or Word/Excel files (max 4 MB each).
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {editAttachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-card border border-border text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="shrink-0">{getFileIcon(att.mime_type, att.name)}</span>
+                        <div className="min-w-0">
+                          <p className="font-medium text-foreground truncate">{att.name}</p>
+                          <p className="text-[10px] text-muted">{formatFileSize(att.size)}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isPreviewable(att.mime_type) && (
+                          <a
+                            href={`/api/notes/files/${att.id}?inline=1`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2 py-1 rounded-md border border-border text-[11px] text-muted hover:text-foreground hover:bg-card-hover transition-colors"
+                          >
+                            View
+                          </a>
+                        )}
+                        <a
+                          href={`/api/notes/files/${att.id}`}
+                          download={att.name}
+                          className="px-2.5 py-1 rounded-md bg-lime/15 text-lime border border-lime/30 hover:bg-lime hover:text-black font-semibold text-[11px] transition-colors"
+                        >
+                          ↓ Download
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveEditAttachment(att.id)}
+                          title="Remove document"
+                          className="px-1.5 py-1 rounded-md text-muted hover:text-red-400 hover:bg-red-950/40 transition-colors font-bold"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted">
               <div className="flex items-center gap-2">
@@ -599,7 +901,14 @@ export default function NotesPage() {
                 Delete
               </button>
 
-              <div className="flex items-center gap-2 ml-auto">
+              <div className="flex flex-wrap items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => downloadNoteAsText({ title: editTitle, content: editContent })}
+                  className="px-3 py-2 rounded-lg text-xs font-medium text-muted hover:text-foreground border border-border hover:bg-card-hover transition-colors"
+                >
+                  ↓ .txt
+                </button>
                 <button
                   type="button"
                   onClick={(e) => handleCopy({ ...editingNote, title: editTitle, content: editContent }, e)}
@@ -609,7 +918,7 @@ export default function NotesPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setEditingNote(null)}
+                  onClick={closeEditModal}
                   className="px-3 py-2 rounded-lg text-xs font-medium text-muted hover:text-foreground border border-border hover:bg-card-hover transition-colors"
                 >
                   Close
@@ -617,7 +926,7 @@ export default function NotesPage() {
                 <button
                   type="button"
                   onClick={handleSaveEdit}
-                  disabled={savingEdit}
+                  disabled={savingEdit || uploadingEdit}
                   className="px-4 py-2 rounded-lg text-xs font-semibold bg-lime text-black hover:bg-lime-dark transition-colors disabled:opacity-50"
                 >
                   {savingEdit ? 'Saving...' : 'Save Changes'}
@@ -647,6 +956,7 @@ function NoteCard({
   onDelete: (e: React.MouseEvent) => void
 }) {
   const colorStyle = COLOR_STYLES[note.color || 'default'] || COLOR_STYLES.default
+  const attachments = note.attachments || []
 
   return (
     <div
@@ -664,7 +974,7 @@ function NoteCard({
         colorStyle.card
       )}
     >
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         <div className="flex items-start justify-between gap-2">
           <h3 className="font-bold text-sm text-foreground line-clamp-1">{note.title}</h3>
           <button
@@ -683,11 +993,44 @@ function NoteCard({
         </div>
 
         {note.content ? (
-          <p className="text-xs text-foreground/85 whitespace-pre-wrap line-clamp-6 leading-relaxed break-words">
+          <p className="text-xs text-foreground/85 whitespace-pre-wrap line-clamp-5 leading-relaxed break-words">
             {note.content}
           </p>
-        ) : (
+        ) : attachments.length === 0 ? (
           <p className="text-xs text-muted italic">Empty note</p>
+        ) : null}
+
+        {/* Attached Documents List with direct Download */}
+        {attachments.length > 0 && (
+          <div className="space-y-1.5 pt-1">
+            {attachments.slice(0, 3).map((att) => (
+              <div
+                key={att.id}
+                onClick={(e) => e.stopPropagation()}
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-background/60 border border-border/80 text-[11px]"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="shrink-0">{getFileIcon(att.mime_type, att.name)}</span>
+                  <span className="truncate font-medium text-foreground">{att.name}</span>
+                  <span className="shrink-0 text-[10px] text-muted">
+                    ({formatFileSize(att.size)})
+                  </span>
+                </div>
+                <a
+                  href={`/api/notes/files/${att.id}`}
+                  download={att.name}
+                  className="shrink-0 px-2 py-0.5 rounded bg-lime/15 text-lime hover:bg-lime hover:text-black font-semibold transition-colors"
+                >
+                  ↓ Download
+                </a>
+              </div>
+            ))}
+            {attachments.length > 3 && (
+              <p className="text-[10px] text-muted pl-1">
+                +{attachments.length - 3} more document{attachments.length - 3 > 1 ? 's' : ''} (click to open)
+              </p>
+            )}
+          </div>
         )}
       </div>
 
