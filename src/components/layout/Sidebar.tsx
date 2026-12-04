@@ -11,6 +11,7 @@ const sidebarItems = [
   { href: '/orders', label: 'Orders' },
   { href: '/products', label: 'Products' },
   { href: '/accounts', label: 'Accounts' },
+  { href: '/notes', label: 'Notes' },
   { href: '/settings', label: 'Settings' },
 ]
 

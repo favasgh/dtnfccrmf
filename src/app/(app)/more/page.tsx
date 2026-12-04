@@ -6,6 +6,7 @@ const moreItems = [
   { href: '/customers', label: 'Customers', desc: 'View and manage customers' },
   { href: '/products', label: 'Products', desc: 'Edit prices and costs' },
   { href: '/accounts', label: 'Accounts & Cash Flow', desc: 'Track expenses, Printo bills, income & cash balance' },
+  { href: '/notes', label: 'Notes', desc: 'Write, save & pin quick notes and reminders' },
   { href: '/settings', label: 'Settings', desc: 'Business details, payment info, templates' },
 ]
 

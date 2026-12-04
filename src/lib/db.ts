@@ -10,6 +10,7 @@ import {
   Settings,
   WhatsAppTemplate,
   Transaction,
+  Note,
   SEED_PRODUCTS,
   SEED_WA_TEMPLATES,
 } from './types'
@@ -28,6 +29,7 @@ export interface DatabaseSchema {
   settings: Settings['data']
   whatsapp_templates: WhatsAppTemplate[]
   transactions: Transaction[]
+  notes: Note[]
   order_counter: number
 }
 
@@ -62,6 +64,7 @@ export function getDefaultDB(): DatabaseSchema {
       created_at: now,
     })),
     transactions: [],
+    notes: [],
     order_counter: 0,
   }
 }
@@ -79,6 +82,7 @@ async function readLocalFileDB(): Promise<DatabaseSchema> {
       order_items: parsed.order_items || [],
       activities: parsed.activities || [],
       transactions: parsed.transactions || [],
+      notes: parsed.notes || [],
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) },
     }
 
@@ -166,6 +170,7 @@ async function writeMongoCollections(db: Db, data: DatabaseSchema): Promise<void
     syncCollection(db, 'activities', data.activities),
     syncCollection(db, 'whatsapp_templates', data.whatsapp_templates),
     syncCollection(db, 'transactions', data.transactions),
+    syncCollection(db, 'notes', data.notes || []),
     db.collection('settings').updateOne(
       { id: 'global' },
       { $set: { id: 'global', ...data.settings } },
@@ -219,6 +224,7 @@ export async function readDB(forceFresh = false): Promise<DatabaseSchema> {
             settings: snapshot.settings ? stripMongoId(snapshot.settings) : DEFAULT_SETTINGS,
             whatsapp_templates: (snapshot.whatsapp_templates || []).map(stripMongoId),
             transactions: (snapshot.transactions || []).map(stripMongoId),
+            notes: (snapshot.notes || []).map(stripMongoId),
             order_counter: snapshot.order_counter || 0,
           }
           globalThis._dtDbCache = { data: result, timestamp: Date.now() }
@@ -235,6 +241,7 @@ export async function readDB(forceFresh = false): Promise<DatabaseSchema> {
           settingsDoc,
           whatsapp_templates,
           transactions,
+          notes,
           counterDoc,
         ] = await Promise.all([
           db.collection('products').find({}).toArray(),
@@ -246,6 +253,7 @@ export async function readDB(forceFresh = false): Promise<DatabaseSchema> {
           db.collection('settings').findOne({ id: 'global' }),
           db.collection('whatsapp_templates').find({}).toArray(),
           db.collection('transactions').find({}).toArray(),
+          db.collection('notes').find({}).toArray(),
           db.collection('counters').findOne({ id: 'order_counter' }),
         ])
 
@@ -299,6 +307,7 @@ export async function readDB(forceFresh = false): Promise<DatabaseSchema> {
           settings: settingsDoc ? stripMongoId(settingsDoc) : DEFAULT_SETTINGS,
           whatsapp_templates: whatsapp_templates.map(stripMongoId),
           transactions: transactions.map(stripMongoId),
+          notes: notes.map(stripMongoId),
           order_counter: counterDoc?.count || 0,
         }
 
@@ -353,6 +362,7 @@ export async function writeDB(dbData: DatabaseSchema, changedCollections?: (keyo
           if (changedCollections.includes('activities')) tasks.push(syncCollection(mongo.db, 'activities', dbData.activities))
           if (changedCollections.includes('whatsapp_templates')) tasks.push(syncCollection(mongo.db, 'whatsapp_templates', dbData.whatsapp_templates))
           if (changedCollections.includes('transactions')) tasks.push(syncCollection(mongo.db, 'transactions', dbData.transactions))
+          if (changedCollections.includes('notes')) tasks.push(syncCollection(mongo.db, 'notes', dbData.notes || []))
           if (changedCollections.includes('settings')) {
             tasks.push(
               mongo.db.collection('settings').updateOne(

@@ -200,6 +200,19 @@ export interface Transaction {
   created_at: string
 }
 
+export type NoteColor = 'default' | 'lime' | 'blue' | 'amber' | 'purple'
+
+export interface Note {
+  id: string
+  user_id: string
+  title: string
+  content: string
+  pinned: boolean
+  color?: NoteColor
+  created_at: string
+  updated_at: string
+}
+
 // ---------- Seed data ----------
 
 export const SEED_PRODUCTS: Omit<Product, 'id' | 'user_id' | 'created_at'>[] = [
